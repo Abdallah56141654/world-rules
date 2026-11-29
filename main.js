@@ -5,35 +5,45 @@ import { aabbOf, overlaps, moveBody, clampRoom, ensureAudio, sfx } from './engin
 
 const $ = id => document.getElementById(id);
 const canvas = $('c');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.25;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xdfe8f2);
-scene.fog = new THREE.Fog(0xdfe8f2, 18, 46);
+const BG = 0x0b1018;
+scene.background = new THREE.Color(BG);
+scene.fog = new THREE.Fog(BG, 14, 40);
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 120);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.15));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-sun.position.set(6, 12, 8);
-scene.add(sun);
+scene.add(new THREE.HemisphereLight(0x9fc2ff, 0x1a1f2a, 0.55));
 
-function gridTex() {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
-  const g = cv.getContext('2d');
-  g.fillStyle = '#eef3f9'; g.fillRect(0, 0, 128, 128);
-  g.strokeStyle = '#c8d6e6'; g.lineWidth = 2; g.strokeRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(cv);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
+// PBR textures (Poly Haven, CC0), UVs scaled to real metres
+const tload = new THREE.TextureLoader(); tload.setCrossOrigin('anonymous');
+const PH = 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/';
+const maxAn = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+function T(slug, kind, srgb) {
+  const t = tload.load(PH + slug + '/' + slug + '_' + kind + '_1k.jpg');
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = maxAn; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-const wallTex = gridTex();
-const matWall = new THREE.MeshLambertMaterial({ map: wallTex });
-const matStatic = new THREE.MeshLambertMaterial({ color: 0xb9c8da });
-const matBox = new THREE.MeshLambertMaterial({ color: 0x5b6b80, emissive: 0x1d4ed8, emissiveIntensity: 0.18 });
-const matPlat = new THREE.MeshLambertMaterial({ color: 0x8b7cf6, emissive: 0x6d28d9, emissiveIntensity: 0.25 });
-const matPadOff = new THREE.MeshLambertMaterial({ color: 0xd95f5f, emissive: 0x7f1d1d, emissiveIntensity: 0.4 });
-const matPadOn = new THREE.MeshLambertMaterial({ color: 0x4ade80, emissive: 0x15803d, emissiveIntensity: 0.6 });
-const matDoor = new THREE.MeshLambertMaterial({ color: 0x2b6cb0, emissive: 0x1e3a8a, emissiveIntensity: 0.35 });
+function pbr(slug, o) { const mm = new THREE.MeshStandardMaterial(Object.assign({ map: T(slug, 'diff', true), normalMap: T(slug, 'nor_gl', false), roughness: 0.85, metalness: 0 }, o || {})); mm.userData.slug = slug; return mm; }
+const matWall = pbr('concrete_wall_008', { color: 0xc4ccd6 });
+const matFloor = pbr('concrete_tiles_02', { color: 0xbfc6cf, roughness: 0.55 });
+const matCeil = pbr('white_plaster_02', { color: 0x9aa3ad });
+const matStatic = pbr('painted_concrete', { color: 0xb7c3d2 });
+const matBox = pbr('plywood', { color: 0xffffff, roughness: 0.65 });
+const matPlat = pbr('metal_plate', { color: 0xb9a8ff, metalness: 0.75, roughness: 0.4, emissive: 0x2a1670, emissiveIntensity: 0.35 });
+const matPadOff = new THREE.MeshStandardMaterial({ color: 0xd95f5f, emissive: 0xff2a2a, emissiveIntensity: 0.9, roughness: 0.4, metalness: 0.4 });
+const matPadOn = new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22ff77, emissiveIntensity: 1.2, roughness: 0.4, metalness: 0.4 });
+const matDoor = pbr('metal_plate_02', { color: 0xbcd4ff, metalness: 0.5, roughness: 0.4, emissive: 0x1d4fb0, emissiveIntensity: 0.5 });
 const matGlow = new THREE.MeshBasicMaterial({ color: 0xfff7cc });
+// scale a box's UVs so one texture tile = TILE metres
+const TILE = 2;
+function boxGeo(w, h, d) {
+  const g = new THREE.BoxGeometry(w, h, d), uv = g.attributes.uv;
+  const sc = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let f = 0; f < 6; f++) for (let i = 0; i < 4; i++) { const k = f * 4 + i; uv.setXY(k, uv.getX(k) * sc[f][0] / TILE, uv.getY(k) * sc[f][1] / TILE); }
+  return g;
+}
 
 // ---------- state ----------
 let level = null, levelIdx = 0, mode = 'menu';
@@ -58,7 +68,8 @@ function clearLevel() {
   levelGroup = new THREE.Group(); scene.add(levelGroup);
 }
 function addBox3(size, pos, mat) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
+  const m = new THREE.Mesh(boxGeo(size[0], size[1], size[2]), mat);
+  m.castShadow = true; m.receiveShadow = true;
   m.position.set(pos[0], pos[1], pos[2]);
   levelGroup.add(m); return m;
 }
@@ -72,11 +83,21 @@ function buildLevel(idx) {
   const [w, h, d] = room;
 
   // floor + ceiling + walls
-  const floorTex = wallTex.clone(); floorTex.needsUpdate = true; floorTex.repeat.set(w, d);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshLambertMaterial({ map: floorTex }));
-  floor.rotation.x = -Math.PI / 2; floor.position.set(w / 2, 0, d / 2); levelGroup.add(floor);
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(w, d), matWall);
-  ceil.rotation.x = Math.PI / 2; ceil.position.set(w / 2, h, d / 2); levelGroup.add(ceil);
+  const planeMat = (m, rx, ry) => { const c = m.clone(); const slug = m.userData.slug; c.map = T(slug, 'diff', true); c.normalMap = T(slug, 'nor_gl', false); c.map.repeat.set(rx, ry); c.normalMap.repeat.set(rx, ry); return c; };
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), planeMat(matFloor, w / 2.5, d / 2.5));
+  floor.rotation.x = -Math.PI / 2; floor.position.set(w / 2, 0, d / 2); floor.receiveShadow = true; levelGroup.add(floor);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(w, d), planeMat(matCeil, w / 3, d / 3));
+  ceil.rotation.x = Math.PI / 2; ceil.position.set(w / 2, h, d / 2); ceil.receiveShadow = true; levelGroup.add(ceil);
+  // ceiling light panels + real lights
+  const panelM = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff2d6, emissiveIntensity: 2.2 });
+  const nL = Math.max(2, Math.round(d / 6));
+  for (let i = 0; i < nL; i++) {
+    const lz = d * (i + 0.5) / nL;
+    const pan = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.06, 0.6), panelM); pan.position.set(w / 2, h - 0.04, lz); levelGroup.add(pan);
+    const pl = new THREE.PointLight(0xfff0dc, 26, 22, 1.6); pl.position.set(w / 2, h - 0.5, lz);
+    if (i === 0 || i === nL - 1) { pl.castShadow = true; pl.shadow.mapSize.set(1024, 1024); pl.shadow.bias = -0.0008; }
+    levelGroup.add(pl);
+  }
   const wallN = addBox3([w, h, 0.2], [w / 2, h / 2, -0.1], matWall);
   const wallS = addBox3([w, h, 0.2], [w / 2, h / 2, d + 0.1], matWall);
   const wallW = addBox3([0.2, h, d], [-0.1, h / 2, d / 2], matWall);
@@ -99,7 +120,7 @@ function buildLevel(idx) {
     const zone = p.zone || [1.8, 1.6, 1.8];
     const pad = { p: p.p, zone, pressed: false, mesh: null };
     const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.9, 0.18, 24), matPadOff.clone());
-    plate.position.set(p.p[0], p.p[1] + 0.09, p.p[2]);
+    plate.position.set(p.p[0], p.p[1] + 0.09, p.p[2]); plate.castShadow = plate.receiveShadow = true;
     levelGroup.add(plate); pad.mesh = plate;
     pads.push(pad);
   }
