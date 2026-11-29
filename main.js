@@ -122,7 +122,7 @@ function buildLevel(idx) {
   // player
   player.pos.set(level.spawn[0], 0, level.spawn[1]);
   player.vel.set(0, 0, 0);
-  yaw = Math.PI; pitch = 0; // face north (-z)
+  yaw = 0; pitch = 0; // face north (-z)
 
   // HUD
   $('levelName').textContent = level.name;
