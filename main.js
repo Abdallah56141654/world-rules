@@ -98,6 +98,7 @@ function addBox3(size, pos, mat) {
   m.position.set(pos[0], pos[1], pos[2]);
   levelGroup.add(m); return m;
 }
+let dust = null;
 function buildLevel(idx) {
   levelIdx = idx; level = LEVELS[idx];
   clearLevel();
@@ -123,6 +124,10 @@ function buildLevel(idx) {
     if (i === 0 || i === nL - 1) { pl.castShadow = true; pl.shadow.mapSize.set(1024, 1024); pl.shadow.bias = -0.0008; }
     levelGroup.add(pl);
   }
+  // round 3: drifting dust motes that react to gravity and time
+  { const n = 260, pa = new Float32Array(n * 3); for (let i = 0; i < n; i++) { pa[i * 3] = Math.random() * w; pa[i * 3 + 1] = Math.random() * h; pa[i * 3 + 2] = Math.random() * d; }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pa, 3));
+    dust = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xfff3d8, size: 0.032, transparent: true, opacity: 0.55, depthWrite: false })); dust.frustumCulled = false; dust.userData = { w, h, d }; levelGroup.add(dust); }
   const wallN = addBox3([w, h, 0.2], [w / 2, h / 2, -0.1], matWall);
   const wallS = addBox3([w, h, 0.2], [w / 2, h / 2, d + 0.1], matWall);
   const wallW = addBox3([0.2, h, d], [-0.1, h / 2, d / 2], matWall);
@@ -317,6 +322,10 @@ const clock = new THREE.Clock();
 function tick() {
   requestAnimationFrame(tick);
   const dt = Math.min(clock.getDelta(), 0.05);
+  if (dust) { const p = dust.geometry.attributes.position, u = dust.userData, tt = performance.now() * 0.001; const vy = gravityMode === 0 ? -0.12 : gravityMode === 1 ? 0.12 : 0.0; const k = timeFrozen ? 0 : 1;
+    for (let i = 0; i < p.count; i++) { let x = p.getX(i) + Math.sin(tt * 0.3 + i) * 0.1 * dt * k, y = p.getY(i) + (vy + Math.sin(tt * 0.5 + i * 1.7) * 0.03) * dt * k, z = p.getZ(i) + Math.cos(tt * 0.25 + i * 0.7) * 0.1 * dt * k;
+      if (y < 0) y += u.h; else if (y > u.h) y -= u.h; p.setXYZ(i, x, y, z); } p.needsUpdate = true;
+    dust.material.color.setHex(timeFrozen ? 0xa8d4ff : 0xfff3d8); dust.material.opacity = timeFrozen ? 0.8 : 0.5; }
   if (mode === 'play') step(dt);
   if (composer) composer.render(); else renderer.render(scene, camera);
 }
