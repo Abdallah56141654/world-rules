@@ -1,5 +1,12 @@
 // World Rules — main game
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { LEVELS } from './levels.js';
 import { aabbOf, overlaps, moveBody, clampRoom, ensureAudio, sfx } from './engine.js';
 
@@ -11,6 +18,24 @@ renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadow
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.25;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
+const QS = new URLSearchParams(location.search).get('q');
+const LOWQ = QS ? QS === 'low' : (matchMedia('(pointer:coarse)').matches || Math.min(screen.width, screen.height) < 700);
+// Poly Haven CC0 models via CDN
+const gltfLoader = new GLTFLoader(); gltfLoader.setCrossOrigin('anonymous');
+const PHBIN = { cardboard_box_01: '4k', ammo_box: '4k', large_castle_door: '4k', Shelf_01: '4k' };
+gltfLoader.manager.setURLModifier(u => {
+  let m = u.match(/Models\/gltf\/1k\/([^/]+)\/textures\/(.+)$/); if (m) return 'https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/' + m[1] + '/' + m[2];
+  m = u.match(/Models\/gltf\/1k\/([^/]+)\/([^/]+\.bin)$/); if (m) return 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/' + (PHBIN[m[1]] || '8k') + '/' + m[1] + '/' + m[2];
+  return u;
+});
+const gcache = {};
+function loadModel(id) { const url = 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/' + id + '/' + id + '_1k.gltf'; return gcache[id] || (gcache[id] = new Promise((res, rej) => gltfLoader.load(url, res, undefined, rej))); }
+async function modelInstance(id) { const g = await loadModel(id); const o = SkeletonUtils.clone(g.scene); o.traverse(m => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; } }); return o; }
+// fit model into a w x h x d box centred at origin (non-uniform allowed when d given)
+function fitBox(o, w, h, d) { const b = new THREE.Box3().setFromObject(o), sz = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3()); const k = new THREE.Group(); o.position.sub(c); k.add(o); k.scale.set(w / sz.x, h / sz.y, d ? d / sz.z : w / sz.x); const wrap = new THREE.Group(); wrap.add(k); return wrap; }
+function groundModel(o, h) { const b = new THREE.Box3().setFromObject(o); o.scale.multiplyScalar(h / (b.max.y - b.min.y)); const b2 = new THREE.Box3().setFromObject(o); o.position.y -= b2.min.y; const c = b2.getCenter(new THREE.Vector3()); o.position.x -= c.x; o.position.z -= c.z; const g = new THREE.Group(); g.add(o); return g; }
+function swapMesh(mesh, id, w, h, d) { modelInstance(id).then(o => { mesh.add(fitBox(o, w, h, d)); mesh.material = new THREE.MeshBasicMaterial({ visible: false }); }).catch(e => console.warn('model failed', id)); }
+new RGBELoader().setCrossOrigin('anonymous').load('https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/small_empty_room_2_1k.hdr', t => { t.mapping = THREE.EquirectangularReflectionMapping; scene.environment = t; scene.environmentIntensity = 0.45; }, undefined, () => {});
 const BG = 0x0b1018;
 scene.background = new THREE.Color(BG);
 scene.fog = new THREE.Fog(BG, 14, 40);
@@ -113,7 +138,7 @@ function buildLevel(idx) {
   // boxes
   for (const b of level.boxes) {
     const body = { pos: new THREE.Vector3(b[0], b[1], b[2]), size: [0.8, 0.8, 0.8], vel: new THREE.Vector3(), mesh: addBox3([0.8, 0.8, 0.8], [b[0], b[1] + 0.4, b[2]], matBox) };
-    boxes.push(body);
+    boxes.push(body); swapMesh(body.mesh, 'wooden_crate_01', 0.8, 0.8, 0.8);
   }
   // pads
   for (const p of level.pads) {
@@ -140,6 +165,10 @@ function buildLevel(idx) {
   exitGlow.position.set(doorX, 1.4, -0.6); levelGroup.add(exitGlow);
   exitGlow.visible = false;
 
+  // decor (no collision, tucked against the back and side walls)
+  { const dz = room[2], dw = room[0];
+    const decor = [['Barrel_01', 0.5, dz - 0.6, 1.0], ['Barrel_01', 1.3, dz - 0.5, 1.0], ['steel_frame_shelves_01', dw - 1.0, dz - 0.5, 2.0], ['portable_generator', dw - 0.7, 1.2, 0.9]];
+    for (const [id, x, z, h] of decor) modelInstance(id).then(o => { const g = groundModel(o, h); g.position.x += x; g.position.z += z; levelGroup.add(g); }).catch(() => {}); }
   // player
   player.pos.set(level.spawn[0], 0, level.spawn[1]);
   player.vel.set(0, 0, 0);
@@ -282,12 +311,14 @@ $('replayBtn').addEventListener('click', () => startLevel(levelIdx));
 $('winMenuBtn').addEventListener('click', showMenu);
 
 // ---------- game loop ----------
+let composer = null;
+if (!LOWQ) { composer = new EffectComposer(renderer); composer.setPixelRatio(renderer.getPixelRatio()); composer.addPass(new RenderPass(scene, camera)); composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.28, 0.5, 1.3)); composer.addPass(new OutputPass()); composer.setSize(innerWidth, innerHeight); }
 const clock = new THREE.Clock();
 function tick() {
   requestAnimationFrame(tick);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'play') step(dt);
-  renderer.render(scene, camera);
+  if (composer) composer.render(); else renderer.render(scene, camera);
 }
 function step(dt) {
   elapsed += dt;
@@ -403,6 +434,7 @@ function nearGround(cols) {
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+if (composer) composer.setSize(innerWidth, innerHeight);
 });
 renderer.setSize(innerWidth, innerHeight);
 buildLevel(0);
