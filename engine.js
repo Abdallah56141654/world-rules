@@ -61,6 +61,14 @@ let ctx = null;
 export function ensureAudio() {
   if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
   if (ctx && ctx.state === 'suspended') ctx.resume();
+  if (ctx && !ctx._amb) {
+    ctx._amb = true;
+    const m = ctx.createGain(); m.gain.value = 0.06; m.connect(ctx.destination);
+    [55, 110.4, 165.7].forEach((f, i) => { const o = ctx.createOscillator(); o.type = i ? 'sine' : 'sawtooth'; o.frequency.value = f; const g = ctx.createGain(); g.gain.value = i ? 0.25 : 0.12; const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 400; o.connect(lp); lp.connect(g); g.connect(m); o.start(); });
+    const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = nb.getChannelData(0); let l = 0;
+    for (let i = 0; i < d.length; i++) { l = l * 0.97 + (Math.random() * 2 - 1) * 0.03; d[i] = l * 6; }
+    const ns = ctx.createBufferSource(); ns.buffer = nb; ns.loop = true; const ng = ctx.createGain(); ng.gain.value = 0.5; ns.connect(ng); ng.connect(m); ns.start();
+  }
 }
 function tone(freq, dur, type = 'sine', vol = 0.15, slide = 0) {
   if (!ctx) return;
